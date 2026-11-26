@@ -1,5 +1,6 @@
 import sys
 import logging
+import random
 import copy
 import torch
 import numpy as np
@@ -239,6 +240,8 @@ def _dump_results(args, data_manager, top1_curve, total_duration):
         "alpha_frob": float(args.get("alpha_frob") or 0.0),
         "upper_bound": args.get("upper_bound", "none"),
         "replay_mode": args.get("replay_mode", "inversion"),
+        "init_cov": args.get("init_cov", "none"),
+        "order_seed": args.get("order_seed"),
         "init_cls": int(args["init_cls"]),
         "increment": int(args["increment"]),
         "nb_tasks": int(data_manager.nb_tasks),
@@ -271,6 +274,8 @@ def _set_device(args):
 
 
 def _set_random(seed=1):
+    random.seed(seed)  # the dream targets' selection and order (models/moe_adapter.py build_inv_data)
+    np.random.seed(seed)
     torch.manual_seed(seed)
     torch.cuda.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)

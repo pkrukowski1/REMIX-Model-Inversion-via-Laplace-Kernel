@@ -177,6 +177,8 @@ class DataManager(object):
         if shuffle:
             np.random.seed(seed)
             order = np.random.permutation(len(order)).tolist()
+            if self.args.get('order_seed') is not None:  # the same tasks for every seed
+                order = np.random.RandomState(self.args['order_seed']).permutation(len(order)).tolist()
         else:
             order = idata.class_order
         self._class_order = order

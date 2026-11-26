@@ -9,7 +9,10 @@ import torch.nn.functional as F
 
 from inversion.lcm import LCM
 
-COV_TYPES = ('lcm', 'lcm_fixed', 'diag', 'lowrank', 'blockdiag', 'sparse', 'shrinkage', 'full')
+COV_TYPES = ('lcm', 'lcm_fixed', 'chains', 'diag', 'lowrank', 'blockdiag', 'sparse', 'shrinkage', 'full')
+CHAIN_ORDERS = ('own', 'shared')
+# Initial decay scale of chain k on a shared ordering (as in tools/heldout_likelihood.py, plus a fifth chain).
+CHAIN_SCALES = [1.0, 0.25, 4.0, 1.0 / 16, 16.0]
 
 # Eigenvalue floor for the dense-matrix families. Keeps the precision used by the NLL bounded
 # (the LCM is bounded below by its diagonal noise term).
@@ -316,9 +319,87 @@ class LCMFixedCoords(LCM):
         return 2 * self.dim
 
 
-def build_cov_model(cov_type, dim, rank=2, block=8, edges_per_dim=2.0, shrinkage='oas'):
+class MultiChainCorr(nn.Module):
+    """Sum of K Laplace chains, normalised to a correlation:
+    Sigma = diag(softplus(u) + eps) + sum_k (w_k w_k^T) * exp(-s_k |a_k,i - a_k,j|).
+    shared=False: every chain learns its own ordering a_k (s_k = 1), (2K + 1)C parameters.
+    shared=True: one learned ordering and a decay scale per chain (s_1 = 1), (K + 2)C + K - 1 parameters.
+    K = 1 is inversion.lcm.LCM with the same initialisation and fit (utils.fit_lcm_correlation).
+
+    Fitted like REMIX's LCM (MSE to the merged correlation, Adam, lr 0.01, 200 steps). The first fit adds the
+    chains one at a time: chain k starts from the leading eigenvector of the remaining residual, then all active
+    chains are refitted for 200 steps (as fit_chains_corr in tools/heldout_likelihood.py). Later fits warm-start
+    from the current parameters, as REMIX does."""
+    kind = 'chains'
+
+    def __init__(self, dim, chains=2, shared=False, steps=200, lr=0.01, eps=1e-6):
+        super().__init__()
+        if chains < 1 or (shared and chains > len(CHAIN_SCALES)):
+            raise ValueError('chains must be in 1..{} with a shared ordering'.format(len(CHAIN_SCALES)))
+        self.dim, self.chains, self.shared, self.steps, self.lr, self.eps = dim, chains, shared, steps, lr, eps
+        self.active = 1
+        self.u_raw = nn.Parameter(torch.zeros(dim))
+        w = torch.zeros(chains, dim)
+        w[0] = 0.1
+        self.w = nn.Parameter(w)
+        self.a = nn.Parameter(torch.linspace(-1, 1, dim).repeat(1 if shared else chains, 1))
+        self.log_s = nn.Parameter(torch.zeros(chains - 1)) if shared and chains > 1 else None
+
+    def covariance(self):
+        cov = torch.diag(F.softplus(self.u_raw) + self.eps)
+        for k in range(self.active):
+            a = self.a[0] if self.shared else self.a[k]
+            s = 1.0 if k == 0 or self.log_s is None else torch.exp(self.log_s[k - 1])
+            cov = cov + torch.outer(self.w[k], self.w[k]) * torch.exp(-s * torch.abs(a[:, None] - a[None, :]))
+        return cov
+
+    def correlation(self):
+        cov = self.covariance()
+        std = torch.sqrt(torch.diag(cov))
+        R = cov / torch.clamp(torch.outer(std, std), min=self.eps)
+        return R - torch.diag(torch.diag(R)) + torch.eye(self.dim, device=R.device, dtype=R.dtype)
+
+    def _adam(self, R):
+        params = [self.a, self.w, self.u_raw] + ([self.log_s] if self.log_s is not None and self.active > 1 else [])
+        opt = torch.optim.Adam(params, lr=self.lr)
+        for _ in range(self.steps):
+            opt.zero_grad()
+            F.mse_loss(self.correlation(), R).backward()
+            opt.step()
+
+    @torch.no_grad()
+    def _add_chain(self, k, R):
+        evals, evecs = torch.linalg.eigh(_sym(R - self.correlation()).double())
+        v = evecs[:, -1].to(self.w)
+        self.active = k + 1
+        self.w[k] = math.sqrt(float(evals[-1].clamp_min(1e-4))) * v
+        if self.shared:
+            self.log_s[k - 1] = math.log(CHAIN_SCALES[k])
+        else:   # nearly equal coordinates: the new chain starts close to a rank-one factor
+            span = float(v.max() - v.min()) or 1.0
+            self.a[k] = 0.1 * (2.0 * (v - v.min()) / span - 1.0)
+
+    def fit(self, R_target, ctx=None):
+        R = R_target.detach().to(self.w)
+        self.train()
+        self._adam(R)
+        while self.active < self.chains:
+            self._add_chain(self.active, R)
+            self._adam(R)
+        self.eval()
+        return {'chains': self.chains, 'shared': self.shared}
+
+    def n_params(self):
+        if self.shared:
+            return (self.chains + 2) * self.dim + self.chains - 1
+        return (2 * self.chains + 1) * self.dim
+
+
+def build_cov_model(cov_type, dim, rank=2, block=8, edges_per_dim=2.0, shrinkage='oas', chains=2, chain_order='own'):
     if cov_type == 'lcm':
         return LCM(dim)
+    if cov_type == 'chains':
+        return MultiChainCorr(dim, chains=chains, shared=(chain_order == 'shared'))
     if cov_type == 'lcm_fixed':
         return LCMFixedCoords(dim)
     if cov_type == 'diag':

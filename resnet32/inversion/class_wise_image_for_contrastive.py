@@ -353,15 +353,13 @@ class ClassWiseContrastiveInversion(object):
                     # initialize input
                     if self.on_cuda:
                         if i == 0:
-                            inputs = torch.randn(input_shape, device='cuda').requires_grad_(True)
-                            input_loss = None
+                            inputs, input_loss = self.init_image_input(input_shape=input_shape, device='cuda')
                         else:
                             inputs, input_loss = self.init_layer_input(
                                 all_blocks=all_blocks, idx=i, input_shape=input_shape, bid2stat=bid2stat)
                     else:
                         if i == 0:
-                            inputs = torch.randn(input_shape, device='cpu').requires_grad_(True)
-                            input_loss = None
+                            inputs, input_loss = self.init_image_input(input_shape=input_shape, device='cpu')
                         else:
                             inputs, input_loss = self.init_layer_input(
                                 all_blocks=all_blocks, idx=i, input_shape=input_shape, bid2stat=bid2stat)
@@ -485,6 +483,10 @@ class ClassWiseContrastiveInversion(object):
         input_shape, output_shape = hook.get_input_output_shape()
         hook.remove_hook()
         return input_shape, output_shape
+
+    def init_image_input(self, input_shape, device):
+        # starting images of the layer-wise inversion (and no input loss); continual_runner/dream_init.py replaces it
+        return torch.randn(input_shape, device=device).requires_grad_(True), None
 
     def init_layer_input(self, all_blocks, idx, input_shape, bid2stat=None):
         # The output of block is residual sum, better to compute the distribution of input

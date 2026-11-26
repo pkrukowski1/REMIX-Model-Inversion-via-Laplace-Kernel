@@ -20,6 +20,11 @@ export LOWRANK_GRID="${LOWRANK_GRID:-2 4 8}"
 export BLOCK_GRID="${BLOCK_GRID:-4 8 16}"
 export SPARSE_GRID="${SPARSE_GRID:-1 2 4}"
 export SHRINK_GRID="${SHRINK_GRID:-oas 0.1 0.3}"
+export KL_ALPHA_GRID="${KL_ALPHA_GRID:-0.01 0.05 0.1 0.25 0.5 1.0}"
+export ISDA_GRID="${ISDA_GRID:-0.1 0.25 0.5 1.0}"
+export ISDA_WEIGHT="${ISDA_WEIGHT:-1.0}"
+export FLAT_ALPHA_GRID="${FLAT_ALPHA_GRID:-0.01 0.05 0.1 0.25 0.5 1.0}"
+export EXTRA_ARGS="${EXTRA_ARGS:-}"
 export BASE_PATH="${BASE_PATH:-/raid/NFS_SHARE/results/patryk.krukowski/LaplaceKernelInContinualLearning/cov_ablation}"
 export CODE_DIR="${CODE_DIR:-$(pwd)}"
 MAX_PARALLEL="${MAX_PARALLEL:-14}"
@@ -45,11 +50,13 @@ read -r -a GPU_OPTS <<< "$GPU"
 echo "GPU per run: $GPU (at least $GPU_GB GB)"
 
 mkdir -p "$BASE_PATH/logs"
-sbatch --export=ALL,STAGE=tune \
+JOB=$(sbatch --parsable --export=ALL,STAGE=tune \
        --job-name=cov_ablation_tune \
        --array=0-$(( N_RUNS - 1 ))%"$MAX_PARALLEL" \
        --output="$BASE_PATH/logs/%x_%A_%a.out" \
        "${GPU_OPTS[@]}" \
        "$@" \
-       "$JOB_SCRIPT"
-echo "When these runs have finished: bash scripts/submit_cov_ablation_final.sh"
+       "$JOB_SCRIPT")
+echo "Submitted array job ${JOB%%;*}. Final stage: when these runs have finished,"
+echo "  bash scripts/submit_cov_ablation_final.sh   (same variables), or right away, queued behind this job:"
+echo "  AFTER=${JOB%%;*} bash scripts/submit_cov_ablation_final.sh"

@@ -1,0 +1,29 @@
+prefix: ""
+dataset: "domainnet"
+n_classes: 345
+memory_size: 0
+memory_per_class: 0
+fixed_memory: false
+shuffle: true
+init_cls: 69
+increment: 69
+model_name: 'codaprompt'
+backbone_type: 'ViT-B-16'
+pretrained_weight: 'openai'
+device: [0]
+seed: [1993]
+
+# CODA-Prompt (Smith et al., CVPR 2023): the settings of the official code for CIFAR-100 (cf100.yaml);
+# DomainNet in 5 tasks of 69 classes, as CODA-Prompt
+batch_size: 128
+tuned_epoch: 20
+init_lr: 0.001
+weight_decay: 0.0
+optimizer: 'adam'
+pool_size: 100
+n_ctx_vision: 8
+prompt_depth_vision: 5
+ortho_mu: 0.0
+coda_recipe: 'legacy'  # 'official': the official code's transforms, per-epoch cosine schedule, drop_last and prefix prompts (--coda_recipe)
+coda_backbone: 'clip'  # 'in21k': the official ImageNet-21k ViT-B/16 (--coda_backbone; with the official recipe)
+official_epochs: 20     # epochs with the official recipe: CODA-Prompt's for DomainNet (as for CIFAR-100)

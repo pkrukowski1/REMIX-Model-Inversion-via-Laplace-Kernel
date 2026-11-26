@@ -1,0 +1,31 @@
+prefix: ""
+dataset: "cifar224"
+n_classes: 100
+memory_size: 0
+memory_per_class: 0
+fixed_memory: false
+shuffle: true
+init_cls: 10
+increment: 10
+model_name: 'vpt'
+backbone_type: 'ViT-B-16'
+pretrained_weight: 'openai'
+device: [0]
+seed: [1993]
+
+# VPT-Deep (Jia et al., ECCV 2022; KMnP/vpt): 10 prompt tokens in every layer and prompt dropout 0.1 (its tuning
+# command for CUB), shared by all tasks, and its head initialisation (clip_backbones/vit_codaprompt.py: VPTPrompt,
+# VPTBlock, CustomViT).
+# Trained with the official CODA-Prompt recipe (configs/codaprompt, --coda_recipe official): old classes masked.
+prompt_type: 'vpt'
+vpt_tokens: 10
+vpt_depth: 12
+vpt_dropout: 0.1
+batch_size: 128
+tuned_epoch: 20
+init_lr: 0.001
+weight_decay: 0.0
+optimizer: 'adam'
+coda_recipe: 'official'
+coda_backbone: 'clip'  # 'in21k': VPT's ImageNet-21k ViT-B/16, weights/imagenet21k_ViT-B_16.npz (--coda_backbone)
+official_epochs: 20     # the CIFAR-100 config of CODA-Prompt

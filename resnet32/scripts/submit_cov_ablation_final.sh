@@ -20,6 +20,11 @@ export LOWRANK_GRID="${LOWRANK_GRID:-2 4 8}"
 export BLOCK_GRID="${BLOCK_GRID:-4 8 16}"
 export SPARSE_GRID="${SPARSE_GRID:-1 2 4}"
 export SHRINK_GRID="${SHRINK_GRID:-oas 0.1 0.3}"
+export KL_ALPHA_GRID="${KL_ALPHA_GRID:-0.01 0.05 0.1 0.25 0.5 1.0}"
+export ISDA_GRID="${ISDA_GRID:-0.1 0.25 0.5 1.0}"
+export ISDA_WEIGHT="${ISDA_WEIGHT:-1.0}"
+export FLAT_ALPHA_GRID="${FLAT_ALPHA_GRID:-0.01 0.05 0.1 0.25 0.5 1.0}"
+export EXTRA_ARGS="${EXTRA_ARGS:-}"
 export SELECT_METRIC="${SELECT_METRIC:-final}"
 export BASE_PATH="${BASE_PATH:-/raid/NFS_SHARE/results/patryk.krukowski/LaplaceKernelInContinualLearning/cov_ablation}"
 export CODE_DIR="${CODE_DIR:-$(pwd)}"
@@ -33,10 +38,16 @@ source "$SCRIPT_DIR/gpu.sh"
 
 N_RUNS=$(STAGE=final COUNT_ONLY=1 bash "$JOB_SCRIPT")
 (( N_RUNS > 0 )) || { echo "No variant with a hyperparameter grid in VARIANTS"; exit 1; }
-echo "Selected values (best $SELECT_METRIC accuracy on seed ${SEEDS%% *}):"
-if ! STAGE=final SELECT_ONLY=1 bash "$JOB_SCRIPT"; then
-    echo "Some tuning runs have not finished (listed above); submit again when stage 1 is done."
-    exit 1
+DEP=()
+if [[ -n "${AFTER:-}" ]]; then   # queued behind the tuning array; the values are selected when each run starts
+    DEP=(--dependency=afterany:"$AFTER")
+    echo "Queued behind job $AFTER; each run selects its value when it starts."
+else
+    echo "Selected values (best $SELECT_METRIC accuracy on seed ${SEEDS%% *}):"
+    if ! STAGE=final SELECT_ONLY=1 bash "$JOB_SCRIPT"; then
+        echo "Some tuning runs have not finished (listed above); submit again when stage 1 is done."
+        exit 1
+    fi
 fi
 echo "Stage 2 (final): $N_RUNS runs (max $MAX_PARALLEL at once)"
 STAGE=final LIST_ONLY=1 bash "$JOB_SCRIPT"
@@ -52,6 +63,6 @@ sbatch --export=ALL,STAGE=final \
        --job-name=cov_ablation_final \
        --array=0-$(( N_RUNS - 1 ))%"$MAX_PARALLEL" \
        --output="$BASE_PATH/logs/%x_%A_%a.out" \
-       "${GPU_OPTS[@]}" \
+       "${DEP[@]}" "${GPU_OPTS[@]}" \
        "$@" \
        "$JOB_SCRIPT"

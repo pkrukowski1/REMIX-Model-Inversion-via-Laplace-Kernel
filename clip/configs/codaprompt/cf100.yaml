@@ -23,3 +23,6 @@ pool_size: 100
 n_ctx_vision: 8
 prompt_depth_vision: 5
 ortho_mu: 0.0
+coda_recipe: 'legacy'  # 'official': the official code's transforms, per-epoch cosine schedule, drop_last and prefix prompts (--coda_recipe)
+coda_backbone: 'clip'  # 'in21k': the official ImageNet-21k ViT-B/16 (--coda_backbone; with the official recipe)
+official_epochs: 20     # epochs with the official recipe: its CIFAR-100 config

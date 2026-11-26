@@ -6,6 +6,7 @@ import pickle
 import numpy as np
 import torch
 from torch.nn import functional as F
+from torch.utils.data import DataLoader
 
 from models.codaprompt import Learner as CodaLearner
 from inversion import layer_wise_clip_inversion_prompt
@@ -78,13 +79,22 @@ class Learner(CodaLearner):
         if self._total_classes < data_manager.nb_classes:
             self._prepare_replay()
 
+    def _mask_mode(self):
+        # mask_old 0: once the dreams are replayed, all seen classes compete on the current data as well;
+        # 1: CODA-Prompt's rule on the current data (old classes masked), the replay over all seen classes;
+        # 2: separated softmax: the current data over the new classes, the replayed dreams over the old classes
+        return int(self.args.get('mask_old') or 0)
+
+    def _mask_old_classes(self):
+        return self.buffer is None or self._mask_mode() > 0
+
     def _batch_loss(self, inputs, targets):
         loss, logits = super()._batch_loss(inputs, targets)
         if self.buffer is None or self._known_classes == 0:
             return loss, logits
         x, q, y = self.buffer.sample(inputs.shape[0], self._device)
         out, _ = self._network(x, q=q, skip_conv=True, task_id=self._cur_task, train=True)
-        out = out[:, :self._total_classes]
+        out = out[:, :self._known_classes if self._mask_mode() == 2 else self._total_classes]
         loss_ce = F.cross_entropy(out, y)
         with torch.no_grad():
             teacher = self.old_model(x, q=q, skip_conv=True)[:, :self._known_classes]
@@ -95,14 +105,24 @@ class Learner(CodaLearner):
         return loss, logits
 
     def _prepare_replay(self):
+        self.stat_loader = self._stat_loader()
         self.old_model = self._frozen_copy()
         self.inversion_runner.update_model(model=self.old_model.clip_model.visual)
-        self.inversion_runner.update_input_stat(data_loader=self.train_loader, model=self.old_model)
-        self._update_class_stats(self.train_loader)
+        self.inversion_runner.update_input_stat(data_loader=self.stat_loader, model=self.old_model)
+        self._update_class_stats(self.stat_loader)
         if self.alpha_frob > 0.0:
-            self._fit_lcms(self.train_loader)
+            self._fit_lcms(self.stat_loader)
         self.buffer = self._build_inv_data()
         logging.info('Inverted replay buffer: {} samples for {} classes'.format(len(self.buffer), len(self.cls2stat)))
+
+    def _stat_loader(self):
+        # the statistics of the inversion: the current task's training images; with coda_recipe official, under CLIP's
+        # light augmentation (as in the other runs) rather than the official crops used for training
+        if self.stat_trfm is self.train_trfm:
+            return self.train_loader
+        data = self.data_manager.get_dataset(np.arange(self._known_classes, self._total_classes), source='train',
+                                             mode='train', trfm=self.stat_trfm)
+        return DataLoader(data, batch_size=self.batch_size, shuffle=True, num_workers=8, pin_memory=True)
 
     def _update_class_stats(self, loader):
         sums = {}

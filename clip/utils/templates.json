@@ -161,5 +161,8 @@
     "sun": [
         "a photo of a {}.",
         "a photo of the {}."
+    ],
+    "domainnet": [
+        "a photo of a {}."
     ]
 }

@@ -34,18 +34,11 @@ class SeqTinyImageNet(object):
                 img = Image.open(img_file).convert("RGB")
                 self.train_samples[lab].append([img, lab])
         # load test data
-        val_path = os.path.join(self.data_path, 'val_orig')
-        val_file = os.path.join(val_path, 'val_annotations.txt')
-        with open(val_file, 'r', encoding='utf8') as fr:
-            lines = fr.read().strip().split('\n')
         self.test_samples = {}
         for k in self.wnids.keys():
             lab = self.wnids[k]
             self.test_samples[lab] = []
-        for line in lines:
-            fname, wnid = line.split("\t")[:2]
-            lab = self.wnids[wnid]
-            img_file = os.path.join(val_path, 'images', '1', fname)
+        for lab, img_file in self.val_files():
             img = Image.open(img_file).convert("RGB")
             self.test_samples[lab].append([img, lab])
         # transforms
@@ -66,6 +59,38 @@ class SeqTinyImageNet(object):
         )
         # make task dic
         self.task_dic = self.make_task_dic()
+
+    def val_files(self):
+        """(label, file) of the validation images in the order of val_annotations.txt, from val_orig/ (images in
+        images/1/) or val/ as distributed (images/) or sorted into one folder per class (<wnid>/images/ or <wnid>/); if
+        the sorted files were renamed, every image under the class folders, class by class."""
+        for folder in ('val_orig', 'val'):
+            val_path = os.path.join(self.data_path, folder)
+            if os.path.exists(os.path.join(val_path, 'val_annotations.txt')):
+                break
+        else:
+            raise FileNotFoundError('No val_orig/ or val/ with val_annotations.txt in ' + self.data_path)
+        with open(os.path.join(val_path, 'val_annotations.txt'), 'r', encoding='utf8') as fr:
+            lines = fr.read().strip().split('\n')
+        files = []
+        for line in lines:
+            fname, wnid = line.split("\t")[:2]
+            candidates = [os.path.join(val_path, 'images', '1', fname), os.path.join(val_path, 'images', fname),
+                          os.path.join(val_path, wnid, 'images', fname), os.path.join(val_path, wnid, fname)]
+            img_file = next((c for c in candidates if os.path.exists(c)), None)
+            if img_file is None:
+                break
+            files.append((self.wnids[wnid], img_file))
+        else:
+            return files
+        if not all(os.path.isdir(os.path.join(val_path, k)) for k in self.wnids):
+            raise FileNotFoundError('Validation image {} not found; looked for {}'.format(fname, candidates))
+        files = []
+        for k, lab in self.wnids.items():
+            for root, _, names in sorted(os.walk(os.path.join(val_path, k))):
+                files += [(lab, os.path.join(root, n)) for n in sorted(names)
+                          if n.lower().endswith(('.jpeg', '.jpg', '.png'))]
+        return files
 
     def make_task_dic(self):
         task_dic = {}

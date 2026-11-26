@@ -25,6 +25,40 @@
 #   sparse     graphical lasso, precision edges per channel in SPARSE_GRID   ~128 / ~192 / ~320 (1 / 2 / 4)
 #   shrinkage  dense correlation, shrinkage in SHRINK_GRID                   2016 (oas / 0.1 / 0.3)
 #   full       dense merged correlation, no shrinkage (not run by default)   2016
+#   cc_lcm     class-conditional REMIX: per-class mean, variance and LCM      192 per class
+#              correlation, fitted once per class and never merged (not run by default)
+#   cc_diag    class-conditional diagonal Gaussian NLL (not run by default)   0
+#   ccema_lcm  cc_lcm with old classes refreshed after every task from their replayed samples, as a running
+#   ccema_diag average with weight CC_MOMENTUM (default 0.5) like BatchNorm statistics (not run by default)
+#   lcm_kl     REMIX with the KL divergence of the batch statistics instead of the NLL (--stat_loss kl);
+#   diag_kl    the same with R = I. alpha_frob in KL_ALPHA_GRID, tuned like the structural grids (not run by default)
+#   full_kl    the same with the dense merged correlation itself, no LCM fit: an upper bound for lcm_kl
+#   isda_diag  REMIX + Stage 2: closed-form expected cross-entropy of old-class Gaussians N(z, lambda Sigma_c) around
+#   isda_lcm   every dreamed feature (continual_runner/isda.py), Sigma_c the diagonal / LCM / full covariance of the
+#   isda_full  class's dreamed features; lambda in ISDA_GRID, tuned like the structural grids (not run by default)
+#   isda_none  the same term with Sigma_c = 0 (control: extra cross-entropy on dreams, no covariance)
+#   pmi_isda_* the same on PMI (alpha_frob = 0): pmi_isda_none, pmi_isda_diag, pmi_isda_lcm, pmi_isda_full
+#   pmi_tgt_lcm   PMI with every dream's target feature drawn with its class's correlation (continual_runner/
+#   pmi_tgt_full  dream_targets.py): an LCM fitted to it, or the correlation itself (PMI: independent per dimension)
+#   lcm_tgt_lcm   the same on REMIX
+#   lcm_tgt_full
+#   flat_lcm   one LCM over every BatchNorm layer's whole flattened input map (D = C H W up to 16384) instead of
+#              over its channels (continual_runner/flat_prior.py); alpha_frob in FLAT_ALPHA_GRID, tuned like the
+#              structural grids; the diag runs are its exact R = I control                 3 C H W per layer
+#   pmi_init_chan PMI with its layer-wise inversion started from draws of a Gaussian fitted to the real block
+#   pmi_init_diag inputs (continual_runner/dream_init.py) instead of white noise: per channel, independent
+#   pmi_init_lcm  coordinates, or with a flattened LCM correlation; alpha_frob = 0     2 C / 2 C H W / 5 C H W per input
+#   pmi_realkl_chan  the same three with PMI's KL input loss compared channel by channel against the fitted
+#   pmi_realkl_diag  statistics of the real block inputs (--init_kl real) instead of all channel pairs against the
+#   pmi_realkl_lcm   previous block's last BatchNorm
+#   lcm_kl_init_lcm    lcm_kl (the KL divergence of the batch statistics from REMIX's Gaussian) with the dreams started
+#   diag_kl_init_diag  from the flattened LCM (pmi_init_lcm's start); its diagonal counterpart (diag_kl with
+#                      pmi_init_diag's start). alpha_frob in KL_ALPHA_GRID, tuned like the structural grids
+#   lcm_kl_realkl_lcm    the same two with PMI's KL input loss fixed as in pmi_realkl_* (--init_kl real): the LCM
+#   diag_kl_realkl_diag  start, the fixed input loss and the KL term together; alpha_frob in KL_ALPHA_GRID
+#   LOG_DREAMS=1 logs the diversity of the dreams of every run (dream_stats.jsonl; summary: tools/collect_dream_stats.py).
+#              The term's weight is ISDA_WEIGHT (default 1) times each stage's cross-entropy weight; for another
+#              ISDA_WEIGHT use another BASE_PATH (the weight is not part of the run directory name).
 # Every non-PMI variant uses alpha_frob from Table 3 (0.5 for CIFAR-100, 0.25 for Tiny) unless ALPHA is set.
 
 set -eo pipefail
@@ -39,8 +73,16 @@ BLOCK_GRID="${BLOCK_GRID:-4 8 16}"
 SPARSE_GRID="${SPARSE_GRID:-1 2 4}"
 SHRINK_GRID="${SHRINK_GRID:-oas 0.1 0.3}"
 SELECT_METRIC="${SELECT_METRIC:-final}"
+CC_MOMENTUM="${CC_MOMENTUM:-0.5}"   # ccema_* variants
+KL_ALPHA_GRID="${KL_ALPHA_GRID:-0.01 0.05 0.1 0.25 0.5 1.0}"   # lcm_kl, diag_kl, full_kl
+ISDA_GRID="${ISDA_GRID:-0.1 0.25 0.5 1.0}"   # isda_{diag,lcm,full}, pmi_isda_{diag,lcm,full}: lambda
+ISDA_WEIGHT="${ISDA_WEIGHT:-1.0}"
+FLAT_ALPHA_GRID="${FLAT_ALPHA_GRID:-0.01 0.05 0.1 0.25 0.5 1.0}"   # flat_lcm: alpha_frob
+EXTRA_ARGS="${EXTRA_ARGS:-}"   # appended to the training arguments (later values win), e.g. for a short smoke run
+LOG_DREAMS="${LOG_DREAMS:-0}"
 BASE_PATH="${BASE_PATH:-/raid/NFS_SHARE/results/patryk.krukowski/LaplaceKernelInContinualLearning/cov_ablation}"
 CODE_DIR="${CODE_DIR:-${SLURM_SUBMIT_DIR:-$PWD}}"
+CONDA_ENV="${CONDA_ENV-laplace_kernel_in_cl}"   # activated in the job; CONDA_ENV= keeps the current environment
 
 grid_of() {
     case "$1" in
@@ -48,6 +90,10 @@ grid_of() {
         blockdiag) echo "$BLOCK_GRID" ;;
         sparse)    echo "$SPARSE_GRID" ;;
         shrinkage) echo "$SHRINK_GRID" ;;
+        lcm_kl|diag_kl|full_kl|lcm_kl_init_lcm|diag_kl_init_diag|lcm_kl_realkl_lcm|diag_kl_realkl_diag)
+                   echo "$KL_ALPHA_GRID" ;;
+        isda_diag|isda_lcm|isda_full|pmi_isda_diag|pmi_isda_lcm|pmi_isda_full) echo "$ISDA_GRID" ;;
+        flat_lcm)  echo "$FLAT_ALPHA_GRID" ;;
     esac
 }
 
@@ -112,8 +158,21 @@ tag_of() {   # run directory name of (variant, hyperparameter)
     case "$1" in
         pmi)                      echo "pmi" ;;
         lcm_fixed)                echo "lcm-fixed_a${ALPHA_RUN}" ;;
+        cc_lcm|cc_diag)           echo "classcond-${1#cc_}_a${ALPHA_RUN}" ;;
+        ccema_lcm|ccema_diag)     echo "classcond-ema${CC_MOMENTUM}-${1#ccema_}_a${ALPHA_RUN}" ;;
         shrinkage)                echo "shrinkage-${2}_a${ALPHA_RUN}" ;;
         lowrank|blockdiag|sparse) echo "${1}${2}_a${ALPHA_RUN}" ;;
+        lcm_kl|diag_kl|full_kl)   echo "${1%_kl}-kl_a${2}" ;;
+        lcm_kl_init_lcm|diag_kl_init_diag|lcm_kl_realkl_lcm|diag_kl_realkl_diag) echo "${1//_/-}_a${2}" ;;
+        flat_lcm)                 echo "flat-lcm_a${2}" ;;
+        isda_none)                echo "isda-none_a${ALPHA_RUN}" ;;
+        isda_*)                   echo "isda-${1#isda_}${2}_a${ALPHA_RUN}" ;;
+        pmi_isda_none)            echo "pmi-isda-none" ;;
+        pmi_isda_*)               echo "pmi-isda-${1#pmi_isda_}${2}" ;;
+        pmi_tgt_lcm|pmi_tgt_full) echo "pmi-tgt-${1#pmi_tgt_}" ;;
+        pmi_init_*)               echo "pmi-init-${1#pmi_init_}" ;;
+        pmi_realkl_*)             echo "pmi-realkl-${1#pmi_realkl_}" ;;
+        lcm_tgt_lcm|lcm_tgt_full) echo "lcm-tgt-${1#lcm_tgt_}_a${ALPHA_RUN}" ;;
         *)                        echo "${1}_a${ALPHA_RUN}" ;;
     esac
 }
@@ -176,8 +235,32 @@ case "$VARIANT" in
     blockdiag)               COV=(--alpha_frob "$ALPHA_RUN" --cov_type blockdiag --cov_block "$HPARAM") ;;
     sparse)                  COV=(--alpha_frob "$ALPHA_RUN" --cov_type sparse --cov_edges_per_dim "$HPARAM") ;;
     shrinkage)               COV=(--alpha_frob "$ALPHA_RUN" --cov_type shrinkage --cov_shrinkage "$HPARAM") ;;
+    cc_lcm|cc_diag)          COV=(--alpha_frob "$ALPHA_RUN" --cov_type "${VARIANT#cc_}" --class_cond 1) ;;
+    ccema_lcm|ccema_diag)    COV=(--alpha_frob "$ALPHA_RUN" --cov_type "${VARIANT#ccema_}" --class_cond 1
+                                  --cc_momentum "$CC_MOMENTUM") ;;
+    lcm_kl|diag_kl|full_kl)  COV=(--alpha_frob "$HPARAM" --cov_type "${VARIANT%_kl}" --stat_loss kl) ;;
+    lcm_kl_init_lcm|diag_kl_init_diag)
+                             COV=(--alpha_frob "$HPARAM" --cov_type "${VARIANT%%_*}" --stat_loss kl
+                                  --init_cov "${VARIANT##*_}") ;;
+    lcm_kl_realkl_lcm|diag_kl_realkl_diag)
+                             COV=(--alpha_frob "$HPARAM" --cov_type "${VARIANT%%_*}" --stat_loss kl
+                                  --init_cov "${VARIANT##*_}" --init_kl real) ;;
+    flat_lcm)                COV=(--alpha_frob "$HPARAM" --cov_type flat_lcm) ;;
+    isda_none|isda_diag|isda_lcm|isda_full)
+                             COV=(--alpha_frob "$ALPHA_RUN" --cov_type lcm --isda_cov "${VARIANT#isda_}"
+                                  --isda_lambda "${HPARAM/#-/0}" --isda_weight "$ISDA_WEIGHT") ;;
+    pmi_isda_none|pmi_isda_diag|pmi_isda_lcm|pmi_isda_full)
+                             COV=(--alpha_frob 0 --isda_cov "${VARIANT#pmi_isda_}"
+                                  --isda_lambda "${HPARAM/#-/0}" --isda_weight "$ISDA_WEIGHT") ;;
+    pmi_tgt_lcm|pmi_tgt_full) COV=(--alpha_frob 0 --target_cov "${VARIANT#pmi_tgt_}") ;;
+    pmi_init_chan|pmi_init_diag|pmi_init_lcm)
+                             COV=(--alpha_frob 0 --init_cov "${VARIANT#pmi_init_}") ;;
+    pmi_realkl_chan|pmi_realkl_diag|pmi_realkl_lcm)
+                             COV=(--alpha_frob 0 --init_cov "${VARIANT#pmi_realkl_}" --init_kl real) ;;
+    lcm_tgt_lcm|lcm_tgt_full) COV=(--alpha_frob "$ALPHA_RUN" --cov_type lcm --target_cov "${VARIANT#lcm_tgt_}") ;;
     *) echo "Unknown variant '$VARIANT'"; exit 1 ;;
 esac
+[[ "$LOG_DREAMS" == "1" ]] && COV+=(--log_dreams 1)
 TAG="$(tag_of "$VARIANT" "$HPARAM")"
 RUN_PATH="$SETTING_PATH/$TAG/seed_$SEED"
 echo "[$STAGE $IDX/$N_RUNS] dataset=$DATASET variant=$VARIANT hparam=$HPARAM seed=$SEED -> $RUN_PATH"
@@ -239,6 +322,8 @@ ARGS=(
     --inv_warmup=5
 )
 [[ "${SAVE_PSEUDO:-0}" == "1" ]] && ARGS+=(--save_pseudo_samples)
+read -r -a EXTRA <<< "$EXTRA_ARGS"
+ARGS+=("${EXTRA[@]}")
 
 if [[ "${DRY_RUN:-0}" == "1" ]]; then
     echo "  python3 -u main_cov_ablation.py ${COV[*]} --local_path=$RUN_PATH --dataset=$dataset --seed=$SEED --lrs=$lrs --gen_batch_size=$gen_batch_size ..."
@@ -249,8 +334,14 @@ if [[ -f "$RUN_PATH/accs.pkl" ]]; then
     echo "Already finished ($RUN_PATH/accs.pkl); skipping."
     exit 0
 fi
-# Never reuse a half-finished run directory (stale buffers / stats would leak into the new run).
+# Never reuse a half-finished run directory (stale buffers / stats would leak into the new run), but leave a
+# directory alone while the job that created it is still running (the same run submitted twice).
 if [[ -d "$RUN_PATH" ]]; then
+    OWNER=$(sed -n 's/^host: .*job: \([^ ]*\).*/\1/p' "$RUN_PATH/run_info.txt" 2>/dev/null)
+    if [[ -n "$OWNER" && "$OWNER" != "${SLURM_ARRAY_JOB_ID:-?}_${IDX}" ]] && squeue -h -j "$OWNER" 2>/dev/null | grep -q .; then
+        echo "Run directory $RUN_PATH belongs to running job $OWNER; skipping."
+        exit 0
+    fi
     case "$RUN_PATH" in
         "$BASE_PATH"/*/seed_*) echo "Removing incomplete run directory $RUN_PATH"; rm -rf -- "$RUN_PATH" ;;
         *) echo "Refusing to remove unexpected path $RUN_PATH"; exit 1 ;;

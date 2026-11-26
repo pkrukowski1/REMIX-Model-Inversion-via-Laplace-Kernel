@@ -612,62 +612,62 @@ class TinyIMN(iData):
 
 
 class DomainNet(iData):
+    """DomainNet (Peng et al., ICCV 2019) class-incremental: 345 classes, each with its images of all six domains, from
+    the official image lists <root>/<domain>_<split>.txt (lines '<domain>/<class>/<file> <label>'). The class names
+    (CLIP's text prompts) are read from the lists' folders, so that they match the labels."""
+    domain_names = ("clipart", "infograph", "painting", "quickdraw", "real", "sketch")
+
     def __init__(self, args):
+        super().__init__()
         self.args = args
         self.use_path = True
-        
-        class_order = np.arange(345).tolist()
-        self.class_order = class_order
-        self.domain_names = ["clipart", "infograph", "painting", "quickdraw", "real", "sketch", ]
-        self.class_names = None
-        from utils.class_names import domainnet_classnames
-        self.class_names = list(domainnet_classnames.values())
-        for i in range(len(self.class_names)):
-            self.class_names[i] = self.class_names[i].replace('_', ' ')
-        print(self.class_names)
-
-    def download_data(self):      
-        # train_data_config = yaml.load(open('utils/domainnet/domainnet_train.yaml', 'r'), Loader=yaml.Loader)
-        # test_data_config = yaml.load(open('utils/domainnet/domainnet_test.yaml', 'r'), Loader=yaml.Loader)
-        # self.train_data = np.array(train_data_config['data'])
-        # self.train_targets = np.array(train_data_config['targets'])
-        # self.test_data = np.array(test_data_config['data'])
-        # self.test_targets = np.array(test_data_config['targets'])
-        if self.args['gadi']:
-            base_dir = './data/'
+        if args["model_name"] == "coda_prompt":
+            self.train_trsf = build_transform_coda_prompt(True, args)
+            self.test_trsf = build_transform_coda_prompt(False, args)
         else:
-            base_dir = '/raid/NFS_SHARE/datasets/'
+            self.train_trsf = build_transform(True, args)
+            self.test_trsf = build_transform(False, args)
+        self.common_trsf = []
+        self.class_order = np.arange(345).tolist()
+        self.class_names = None
 
-        
-        self.image_list_root = os.path.join(base_dir, 'domainnet/')
+    def _read(self, root, split):
+        paths, labels, folders = [], [], {}
+        for domain in self.domain_names:
+            with open(os.path.join(root, '{}_{}.txt'.format(domain, split))) as fr:
+                for line in fr:
+                    if not line.strip():
+                        continue
+                    path, label = line.rsplit(None, 1)
+                    label, folder = int(label), path.split('/')[-2]
+                    if folders.setdefault(label, folder) != folder:
+                        raise ValueError('DomainNet {} lists: label {} is {} and {}'.format(split, label, folders[label],
+                                                                                         folder))
+                    paths.append(os.path.join(root, path))
+                    labels.append(label)
+        return np.array(paths), np.array(labels), folders
 
-        image_list_paths = [os.path.join(self.image_list_root, d + "_" + "train" + ".txt") for d in self.domain_names]
-        imgs = []
-        for taskid, image_list_path in enumerate(image_list_paths):
-            image_list = open(image_list_path).readlines()
-            # imgs += [(val.split()[0], int(val.split()[1]) + taskid * 345) for val in image_list]
-            imgs += [(val.split()[0], int(val.split()[1])) for val in image_list]
-        train_x, train_y = [], []
-        for item in imgs:
-            train_x.append(os.path.join(self.image_list_root, item[0]))
-            train_y.append(item[1])
-        self.train_data = np.array(train_x)
-        self.train_targets = np.array(train_y)
+    def download_data(self):
+        root = os.path.join('./data/' if self.args.get('gadi') else '/raid/NFS_SHARE/datasets/', 'domainnet')
+        self.train_data, self.train_targets, folders = self._read(root, 'train')
+        self.test_data, self.test_targets, test_folders = self._read(root, 'test')
+        if folders != test_folders or sorted(folders) != list(range(345)):
+            raise ValueError('DomainNet: the train and test lists must have the same 345 classes, labels 0-344')
+        self.class_names = [folders[i].replace('_', ' ') for i in range(345)]
+        rng = np.random.RandomState(0)   # images missing on disk would stop the run hours in: check a sample now
+        for data in (self.train_data, self.test_data):
+            sample = data[rng.choice(len(data), min(200, len(data)), replace=False)]
+            missing = [p for p in sample if not os.path.isfile(p)]
+            if missing:
+                raise FileNotFoundError('DomainNet: {} of {} sampled images missing, e.g. {}'.format(
+                    len(missing), len(sample), missing[0]))
+        from utils.class_names import domainnet_classnames
+        table = [v.replace('_', ' ') for v in domainnet_classnames.values()]
+        print('DomainNet: {} training and {} test images, 345 classes; class names from the image lists ({} differ '
+              'from utils/class_names.py)'.format(len(self.train_data), len(self.test_data),
+                                                  sum(a != b for a, b in zip(self.class_names, table))))
 
-        image_list_paths = [os.path.join(self.image_list_root, d + "_" + "test" + ".txt") for d in self.domain_names]
-        imgs = []
-        for taskid, image_list_path in enumerate(image_list_paths):
-            image_list = open(image_list_path).readlines()
-            # imgs += [(val.split()[0], int(val.split()[1]) + taskid * 345) for val in image_list]
-            imgs += [(val.split()[0], int(val.split()[1])) for val in image_list]
-        train_x, train_y = [], []
-        for item in imgs:
-            train_x.append(os.path.join(self.image_list_root, item[0]))
-            train_y.append(item[1])
-        self.test_data = np.array(train_x)
-        self.test_targets = np.array(train_y)
 
-        
 class UCF(iData):
     def __init__(self, args):
         super().__init__()

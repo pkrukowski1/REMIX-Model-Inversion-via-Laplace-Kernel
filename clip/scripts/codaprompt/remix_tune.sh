@@ -8,7 +8,7 @@
 #SBATCH --output=/raid/NFS_SHARE/results/patryk.krukowski/LaplaceKernelInContinualLearning/CLIP/codaprompt/logs/%x_%A_%a.out
 
 # REMIX + CODA-Prompt (ViT-B/16) on CIFAR-100, 10 tasks: grid over alpha_stat (alpha_frob) on seed 1993,
-# one array task per value (MoE-Adapter used 0.001 on CIFAR-100 and 0.1 on CUB).
+# one array task per value (the grid includes the alpha_frob values used with MoE-Adapter).
 # Create the log folder once, then submit from the CLIP code directory:
 #   mkdir -p /raid/NFS_SHARE/results/patryk.krukowski/LaplaceKernelInContinualLearning/CLIP/codaprompt/logs
 #   sbatch scripts/codaprompt/remix_tune.sh

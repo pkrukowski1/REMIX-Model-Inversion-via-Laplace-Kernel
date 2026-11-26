@@ -7,7 +7,8 @@
 #   bash scripts/submit_heldout_likelihood.sh                    # 12 tasks
 #   CONDA_ENV=laplace_kernel_in_cl bash scripts/submit_heldout_likelihood.sh   # extra args go to sbatch
 #
-# Each task gets the smallest A100 (MIG slice or whole card) with at least GPU_GB GB (default 8);
+# Each task gets the smallest A100 (MIG slice or whole card) with at least GPU_GB GB (default 16: the
+# flattened stage-1 features need about 9 GB, more than a 1g.10gb slice holds reliably);
 # GRES=gpu:<type>:1 overrides. Finished parts are skipped. Summarise with:
 # python tools/collect_heldout_likelihood.py
 
@@ -15,13 +16,15 @@ set -eo pipefail
 
 export BASE_PATH="${BASE_PATH:-/raid/NFS_SHARE/results/patryk.krukowski/LaplaceKernelInContinualLearning/cov_ablation}"
 export CKPT_TAG="${CKPT_TAG:-pmi}"
+[[ -n "${CKPT_PATTERN:-}" ]] || CKPT_PATTERN="$BASE_PATH/cifar100_10task/$CKPT_TAG/seed_{seed}/backbone_9.pkl"
+export CKPT_PATTERN
 export CKPT_SEEDS="${CKPT_SEEDS:-1 2 3}"
 export PARTS="${PARTS:-channel stage_1 stage_2 stage_3}"
 export OUT_DIR="${OUT_DIR:-$BASE_PATH/heldout_likelihood}"
 export DATA_PATH="${DATA_PATH:-/raid/NFS_SHARE/datasets}"
 export CODE_DIR="${CODE_DIR:-$(pwd)}"
 MAX_PARALLEL="${MAX_PARALLEL:-12}"
-GPU_GB="${GPU_GB:-8}"
+GPU_GB="${GPU_GB:-16}"
 
 [[ -f "$CODE_DIR/tools/heldout_likelihood.py" ]] || { echo "Run this from the resnet32 directory (or set CODE_DIR)"; exit 1; }
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -30,7 +33,7 @@ source "$SCRIPT_DIR/gpu.sh"
 
 missing=0
 for s in $CKPT_SEEDS; do
-    ckpt="$BASE_PATH/cifar100_10task/$CKPT_TAG/seed_$s/backbone_9.pkl"
+    ckpt="${CKPT_PATTERN//\{seed\}/$s}"
     if [[ ! -f "$ckpt" ]]; then
         echo "Missing checkpoint: $ckpt"
         missing=1
@@ -44,7 +47,7 @@ fi
 N_RUNS=$(COUNT_ONLY=1 bash "$JOB_SCRIPT")
 (( N_RUNS > 0 )) || { echo "Nothing to submit"; exit 1; }
 echo "Held-out likelihood: $N_RUNS tasks (max $MAX_PARALLEL at once)"
-echo "  backbones: $CKPT_TAG, seeds $CKPT_SEEDS"
+echo "  backbones: $CKPT_PATTERN, seeds $CKPT_SEEDS"
 echo "  parts:     $PARTS"
 echo "  results:   $OUT_DIR/parts/seed_<seed>_<part>.json"
 GPU=$(gpu_options "$GPU_GB") || exit 1

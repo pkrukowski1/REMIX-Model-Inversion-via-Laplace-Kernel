@@ -19,7 +19,7 @@ def get_model(model_name, args, data_manager=None):
         from models.l2p import Learner
     elif 'dualprompt' in name:
         from models.dualprompt import Learner
-    elif 'codaprompt' in name:
+    elif 'codaprompt' in name or name.startswith('vpt'):  # VPT: the CODA-Prompt learners with VPT-Deep prompts
         if 'inv' in name:
             from models.codaprompt_inv import Learner
         else:

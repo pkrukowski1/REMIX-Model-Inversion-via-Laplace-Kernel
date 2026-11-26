@@ -38,7 +38,7 @@ echo "GPU per run: $GPU (at least $GPU_GB GB)"
 for increment in $SPLITS; do
     echo "Split with $increment classes per task: $N_RUNS runs (max $MAX_PARALLEL at once)"
     echo "  datasets: $DATASETS   methods: $METHODS   seeds: $SEEDS"
-    echo "  results:  $BASE_PATH/<dataset>_inc$increment/<method>/seed_<seed>/results.json"
+    echo "  results:  $BASE_PATH/<dataset>_inc$increment${ORDER_SEED:+_order$ORDER_SEED}/<method>/seed_<seed>/results.json"
     sbatch --export=ALL,INCREMENT="$increment" \
            --job-name="remix_split_inc$increment" \
            --array=0-$(( N_RUNS - 1 ))%"$MAX_PARALLEL" \
